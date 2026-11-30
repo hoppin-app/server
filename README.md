@@ -138,6 +138,10 @@ an HTTP status — never the code, never the full number.
 
 ## Deploying
 
+For a portable single-machine Docker deployment, including recovery, migration
+and the limitations of running on one laptop, see
+[`ops/DOCKER.md`](../docs/ops/DOCKER.md) in the docs repo.
+
 See [`hoppin-bootstrap.service`](hoppin-bootstrap.service) for a hardened
 systemd unit; its header comments contain the full install sequence. Key points:
 

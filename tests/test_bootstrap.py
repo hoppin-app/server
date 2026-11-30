@@ -15,6 +15,7 @@ import asyncio
 import base64
 import contextlib
 import datetime
+import hashlib
 import io
 import json
 import os
@@ -60,6 +61,7 @@ _FIXTURES = os.path.join(_LIB, "fixtures", "crypto_vectors.json")
 
 import bootstrap as bs  # noqa: E402
 import apns as bsapns  # noqa: E402
+import docker_entrypoint  # noqa: E402
 import hoppin_admin  # noqa: E402
 from client import (  # noqa: E402
     hoppinClient,
@@ -1315,6 +1317,104 @@ class PersistenceTests(ServerTestCase):
         self.assertEqual(mode, 0o600, "identity key must be 0600, got %o" % mode)
         second = bs.load_or_create_identity_key(path)
         self.assertEqual(bs.public_key_b64(first), bs.public_key_b64(second))
+
+
+class DockerIdentityTests(ServerTestCase):
+    def provision_identity(self):
+        identity_path = os.path.join(self.tmp, "identity.key")
+        key = bs.load_or_create_identity_key(identity_path)
+        cert_path, tls_key_path = make_tls_cert(self.tmp)
+        from cryptography import x509
+
+        with open(cert_path, "rb") as fh:
+            cert = x509.load_pem_x509_certificate(fh.read())
+        spki = cert.public_key().public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+        pin = base64.b64encode(hashlib.sha256(spki).digest()).decode("ascii")
+        return identity_path, key, cert_path, tls_key_path, pin
+
+    def test_accepts_matching_identity_and_tls_pin(self):
+        identity_path, key, cert_path, _, pin = self.provision_identity()
+        docker_entrypoint.verify_identity(identity_path, bs.public_key_b64(key), cert_path, pin)
+
+        with self.assertRaisesRegex(SystemExit, "server identity does not match"):
+            docker_entrypoint.verify_identity(identity_path, "wrong", cert_path, pin)
+        with self.assertRaisesRegex(SystemExit, "TLS certificate does not match"):
+            docker_entrypoint.verify_identity(identity_path, bs.public_key_b64(key),
+                                              cert_path, "wrong")
+        with self.assertRaisesRegex(SystemExit, "are required"):
+            docker_entrypoint.verify_identity(identity_path, "", cert_path, pin)
+
+    def test_missing_identity_does_not_generate_a_new_key(self):
+        path = os.path.join(self.tmp, "missing.key")
+        with self.assertRaisesRegex(SystemExit, "cannot read"):
+            docker_entrypoint.verify_identity(path, "expected", "missing.pem", "expected")
+        self.assertFalse(os.path.exists(path))
+
+    def test_state_requires_explicit_new_installation_and_valid_json(self):
+        with self.assertRaisesRegex(SystemExit, "state file is missing"):
+            docker_entrypoint.verify_state(self.state_path, False)
+        docker_entrypoint.verify_state(self.state_path, True)
+
+        with open(self.state_path, "w", encoding="utf-8") as fh:
+            fh.write("invalid")
+        with self.assertRaisesRegex(SystemExit, "cannot read"):
+            docker_entrypoint.verify_state(self.state_path, True)
+        with open(self.state_path, "w", encoding="utf-8") as fh:
+            json.dump([], fh)
+        with self.assertRaisesRegex(SystemExit, "JSON object"):
+            docker_entrypoint.verify_state(self.state_path, False)
+        with open(self.state_path, "w", encoding="utf-8") as fh:
+            json.dump({"certs": {}, "queue": {}}, fh)
+        docker_entrypoint.verify_state(self.state_path, False)
+
+    @async_test
+    async def test_entrypoint_starts_relay_and_flushes_on_sigterm(self):
+        identity_path, key, cert_path, tls_key_path, pin = self.provision_identity()
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        env = {
+            "HOPPIN_ENV": "dev",
+            "HOPPIN_DEV_FIXED_CODE": FIXED_CODE,
+            "HOPPIN_BIND": "127.0.0.1",
+            "HOPPIN_TLS_PORT": str(port),
+            "HOPPIN_TLS_CERT": cert_path,
+            "HOPPIN_TLS_KEY": tls_key_path,
+            "HOPPIN_ALLOW_PLAINTEXT": "0",
+            "HOPPIN_IDENTITY_KEY": identity_path,
+            "HOPPIN_EXPECTED_SERVER_KEY": bs.public_key_b64(key),
+            "HOPPIN_EXPECTED_TLS_SPKI": pin,
+            "HOPPIN_STATE": self.state_path,
+            "HOPPIN_ALLOW_NEW_STATE": "1",
+            "HOPPIN_REPORTS": self.reports_path,
+            "HOPPIN_BANLIST": self.banlist_path,
+        }
+        process = await asyncio.create_subprocess_exec(
+            sys.executable, os.path.join(_ROOT, "docker_entrypoint.py"),
+            env=env, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+        try:
+            client = hoppinClient(ALICE, host="127.0.0.1", port=port, use_tls=True,
+                                  cafile=cert_path, server_hostname="localhost",
+                                  server_key_b64=bs.public_key_b64(key))
+            for attempt in range(100):
+                try:
+                    await client.verify_start()
+                    break
+                except (ConnectionError, OSError):
+                    if process.returncode is not None or attempt == 99:
+                        raise
+                    await asyncio.sleep(0.05)
+            await client.verify_confirm(FIXED_CODE)
+            reply = await client.ping()
+            self.assertEqual(reply["type"], bs.T_PONG)
+        finally:
+            if process.returncode is None:
+                process.terminate()
+            await asyncio.wait_for(process.wait(), timeout=10)
+        self.assertEqual(process.returncode, 0)
+        with open(self.state_path, "r", encoding="utf-8") as fh:
+            self.assertIn(ALICE, json.load(fh)["certs"])
 
 
 # ---------------------------------------------------------------------------

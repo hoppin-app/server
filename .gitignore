@@ -12,6 +12,9 @@ __pycache__/
 /tls/
 *.state.json
 .env*
+/data/
+/secrets/
+/runtime.env
 
 # The lib repo, when CI checks it out inside this one for the fixtures.
 /lib/

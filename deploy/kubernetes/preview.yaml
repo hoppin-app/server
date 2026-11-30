@@ -1,0 +1,96 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hoppin-preview
+  namespace: hoppin
+  labels:
+    app: hoppin-preview
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: hoppin-preview
+  template:
+    metadata:
+      labels:
+        app: hoppin-preview
+    spec:
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: relay
+          image: hoppin-relay:local
+          imagePullPolicy: Never
+          command: ["python", "/opt/hoppin/bootstrap.py"]
+          env:
+            - name: HOPPIN_ENV
+              value: dev
+            - name: HOPPIN_DEV_FIXED_CODE
+              value: "123456"
+            - name: HOPPIN_ALLOW_PLAINTEXT
+              value: "1"
+            - name: HOPPIN_BIND
+              value: "0.0.0.0"
+            - name: HOPPIN_IDENTITY_KEY
+              value: /var/lib/hoppin/bootstrap_identity.key
+            - name: HOPPIN_STATE
+              value: /var/lib/hoppin/bootstrap_state.json
+            - name: HOPPIN_REPORTS
+              value: /var/lib/hoppin/reports.jsonl
+            - name: HOPPIN_BANLIST
+              value: /var/lib/hoppin/banned.txt
+          ports:
+            - name: relay
+              containerPort: 4001
+              protocol: TCP
+          readinessProbe:
+            tcpSocket:
+              port: relay
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: relay
+            initialDelaySeconds: 5
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: preview-state
+              mountPath: /var/lib/hoppin
+      volumes:
+        - name: preview-state
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hoppin-preview
+  namespace: hoppin
+  labels:
+    app: hoppin-preview
+spec:
+  type: ClusterIP
+  selector:
+    app: hoppin-preview
+  ports:
+    - name: relay
+      port: 4001
+      targetPort: relay
+      protocol: TCP

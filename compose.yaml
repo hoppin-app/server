@@ -1,0 +1,47 @@
+services:
+  relay:
+    build: .
+    image: hoppin-relay:local
+    restart: unless-stopped
+    stop_grace_period: 45s
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    env_file:
+      - runtime.env
+    environment:
+      HOPPIN_ENV: prod
+      HOPPIN_BIND: 0.0.0.0
+      HOPPIN_ALLOW_PLAINTEXT: "0"
+      HOPPIN_TLS_PORT: "4443"
+      HOPPIN_TLS_CERT: /run/hoppin-secrets/cert.pem
+      HOPPIN_TLS_KEY: /run/hoppin-secrets/key.pem
+      HOPPIN_IDENTITY_KEY: /run/hoppin-secrets/bootstrap_identity.key
+      HOPPIN_STATE: /var/lib/hoppin/bootstrap_state.json
+      HOPPIN_REPORTS: /var/lib/hoppin/reports.jsonl
+      HOPPIN_BANLIST: /var/lib/hoppin/banned.txt
+    ports:
+      - "${HOPPIN_PUBLISH_ADDRESS:-127.0.0.1}:4443:4443"
+    volumes:
+      - ./data:/var/lib/hoppin
+      - ./secrets:/run/hoppin-secrets:ro
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import socket, ssl; s = socket.create_connection(('127.0.0.1', 4443), timeout=5); c = ssl._create_unverified_context().wrap_socket(s, server_hostname='localhost'); c.close()"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
