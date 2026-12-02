@@ -1,0 +1,7 @@
+*
+!Dockerfile
+!requirements.txt
+!bootstrap.py
+!apns.py
+!hoppin_admin.py
+!docker_entrypoint.py
