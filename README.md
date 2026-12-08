@@ -53,6 +53,14 @@ certificate, a valid wire signature, a fresh timestamp and an unseen `txID`.
 | `APNS_KEY_PATH` / `APNS_KEY_ID` / `APNS_TEAM_ID` / `APNS_TOPIC` | – | Enables push; all four required |
 | `APNS_ENV` | `production` | `sandbox` for development builds |
 
+Push requires an APNs key belonging to the app's Apple team and an
+`APNS_TOPIC` matching its bundle identifier. Use a separate development relay
+for a different local bundle ID; replacing the topic on a shared relay breaks
+push for its existing app. The sender chooses the APNs sandbox for development
+device tokens. Push is best effort; APNs and device settings can delay alerts.
+Transport failures are retried while mail remains queued, and APNs
+configuration failures are logged without exposing the token.
+
 The server **refuses to start** if no listener is configured, and in `prod`
 it refuses to start without Twilio credentials rather than silently falling
 back to logging codes to the console.

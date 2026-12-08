@@ -2069,6 +2069,64 @@ class PushTokenTests(ServerTestCase):
         self.assertNotIn(BOB, self.server.push_tokens)
 
     @async_test
+    async def test_a_transient_push_failure_is_retried(self):
+        class FlakyPush(FakePush):
+            async def send(self, token, sandbox=False):
+                self.sent.append((token, sandbox))
+                if len(self.sent) == 1:
+                    return bsapns.PushResult(False, reason="transport", retryable=True)
+                return bsapns.PushResult(True)
+
+        push = FlakyPush()
+        server = await self.start_server(push=push)
+        server.push_retry_delays = (0.01,)
+        alice, bob = await self._pair()
+        await bob.set_push_token(TOKEN_A)
+        env = alice.seal_to(bob.certificate, b'{"kind":"text","sentAt":1}')
+        await alice.deposit(env)
+        await asyncio.sleep(0.1)
+        self.assertEqual(push.sent, [(TOKEN_A, False), (TOKEN_A, False)])
+
+    @async_test
+    async def test_retry_stops_when_the_message_is_acknowledged(self):
+        class OfflinePush(FakePush):
+            async def send(self, token, sandbox=False):
+                self.sent.append((token, sandbox))
+                return bsapns.PushResult(False, reason="transport", retryable=True)
+
+        push = OfflinePush()
+        server = await self.start_server(push=push)
+        server.push_retry_delays = (0.2,)
+        alice, bob = await self._pair()
+        await bob.set_push_token(TOKEN_A)
+        env = alice.seal_to(bob.certificate, b'{"kind":"text","sentAt":1}')
+        await alice.deposit(env)
+        await asyncio.sleep(0.05)
+        await bob.ack([env["id"]])
+        await asyncio.sleep(0.3)
+        self.assertEqual(push.sent, [(TOKEN_A, False)])
+
+    @async_test
+    async def test_a_hung_push_attempt_times_out_and_retries(self):
+        class HungPush(FakePush):
+            async def send(self, token, sandbox=False):
+                self.sent.append((token, sandbox))
+                if len(self.sent) == 1:
+                    await asyncio.sleep(10)
+                return bsapns.PushResult(True)
+
+        push = HungPush()
+        server = await self.start_server(push=push)
+        server.push_request_timeout = 0.02
+        server.push_retry_delays = (0.01,)
+        alice, bob = await self._pair()
+        await bob.set_push_token(TOKEN_A)
+        env = alice.seal_to(bob.certificate, b'{"kind":"text","sentAt":1}')
+        await alice.deposit(env)
+        await asyncio.sleep(0.15)
+        self.assertEqual(push.sent, [(TOKEN_A, False), (TOKEN_A, False)])
+
+    @async_test
     async def test_tokens_survive_a_restart(self):
         await self.start_server()
         alice = await self.registered(ALICE)
@@ -2112,11 +2170,14 @@ class APNsTests(unittest.TestCase):
 
     def test_a_gone_device_is_distinguished_from_a_bad_configuration(self):
         self.assertTrue(bsapns.classify(410, '{"reason":"Unregistered"}').drop)
-        self.assertTrue(bsapns.classify(400, '{"reason":"BadDeviceToken"}').drop)
+        self.assertFalse(bsapns.classify(400, '{"reason":"BadDeviceToken"}').drop)
+        self.assertFalse(bsapns.classify(400, '{"reason":"DeviceTokenNotForTopic"}').drop)
         # Our mistake, not the device's: dropping here would silently kill push.
         self.assertFalse(bsapns.classify(403, '{"reason":"InvalidProviderToken"}').drop)
         self.assertFalse(bsapns.classify(429, '{"reason":"TooManyRequests"}').drop)
         self.assertTrue(bsapns.classify(200).ok)
+        self.assertFalse(bsapns.classify(503).retryable)
+        self.assertFalse(bsapns.classify(403).retryable)
 
     def test_the_jwt_is_signed_and_cached(self):
         key = ec.generate_private_key(ec.SECP256R1())
