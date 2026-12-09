@@ -60,6 +60,10 @@ EXPIRATION = 10 * 60
 
 REQUEST_TIMEOUT = 10.0
 
+# Shared by every push (APNs allows up to 64 bytes). Constant, so it reveals
+# nothing about the sender or conversation.
+COLLAPSE_ID = "hoppin-new-message"
+
 
 def b64url(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
@@ -188,6 +192,10 @@ class APNsPushSender(PushSender):
             "apns-push-type": "alert",
             "apns-priority": "10",
             "apns-expiration": str(expiry),
+            # Every push is the same contentless placeholder, so iOS keeps
+            # only the latest instead of stacking one "New message" per
+            # message while the app can't run to replace them.
+            "apns-collapse-id": COLLAPSE_ID,
         }
 
     # -- sending ------------------------------------------------------------ #

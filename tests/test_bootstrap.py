@@ -2168,6 +2168,20 @@ class APNsTests(unittest.TestCase):
         # And this is what lets the woken app go and fetch the envelope.
         self.assertEqual(bsapns.APNsPushSender.payload()["aps"]["content-available"], 1)
 
+    def test_pushes_collapse_into_one_placeholder(self):
+        key = ec.generate_private_key(ec.SECP256R1())
+        pem = key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption())
+        sender = bsapns.APNsPushSender(pem, "KEYID12345", "TEAMID6789",
+                                       "com.example.hoppin")
+        first = sender.headers(now=1000.0)["apns-collapse-id"]
+        # The same id every time, so iOS replaces instead of stacking...
+        self.assertEqual(sender.headers(now=2000.0)["apns-collapse-id"], first)
+        # ...and within Apple's 64-byte limit.
+        self.assertLessEqual(len(first.encode("utf-8")), 64)
+
     def test_a_gone_device_is_distinguished_from_a_bad_configuration(self):
         self.assertTrue(bsapns.classify(410, '{"reason":"Unregistered"}').drop)
         self.assertFalse(bsapns.classify(400, '{"reason":"BadDeviceToken"}').drop)
